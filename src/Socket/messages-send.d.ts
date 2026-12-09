@@ -1,6 +1,5 @@
-export function buildMemberLabelMessage(jid: string, memberLabel?: string | null, options?: {
-    showAdminBadge?: boolean;
-}): {
+/* Elaina Baileys maintained distribution. Upstream notices and license are preserved in LICENSE and NOTICE.md. */
+export function buildMemberLabelMessage(jid: string, memberLabel?: string | null): {
     label: string;
     content: any;
     node: {
@@ -40,6 +39,18 @@ export function makeMessagesSocket(config: any): {
         video: any;
         caption?: string;
     }, options?: any) => Promise<any>;
+    sendStAudioMessage: (jid: string, content: {
+        sticker?: any;
+        image?: any;
+        video?: any;
+        audio?: any;
+        audioUrl?: any;
+        stickerOptions?: Record<string, any>;
+        audioOptions?: Record<string, any>;
+    }, options?: any) => Promise<proto.WebMessageInfo>;
+    setThemeGroup: (jid: string, content: import("../chat/theme.js").ChatThemeContent, options?: any) => Promise<proto.WebMessageInfo | import("../chat/theme.js").ChatThemeCatalog>;
+    setThemGroup: (jid: string, content: import("../chat/theme.js").ChatThemeContent, options?: any) => Promise<proto.WebMessageInfo | import("../chat/theme.js").ChatThemeCatalog>;
+    setTgemGroup: (jid: string, content: import("../chat/theme.js").ChatThemeContent, options?: any) => Promise<proto.WebMessageInfo | import("../chat/theme.js").ChatThemeCatalog>;
     sendReceipt: (jid: any, participant: any, messageIds: any, type: any) => Promise<void>;
     sendReceipts: (keys: any, type: any) => Promise<void>;
     readMessages: (keys: any) => Promise<void>;
@@ -70,7 +81,6 @@ export function makeMessagesSocket(config: any): {
     resetGroupSenderKey: (jid: string) => Promise<{ jid: string; cleared: number; devices: string[] }>;
     updateMemberLabel: (jid: string, memberLabel?: string | null, options?: {
         additionalNodes?: any[];
-        showAdminBadge?: boolean;
     }) => Promise<{
         jid: string;
         label: string;
@@ -389,5 +399,5 @@ export function makeMessagesSocket(config: any): {
     }>;
     fetchNewChatMessageCap: () => Promise<any>;
 };
-import { MessageRetryManager } from '../Utils/index.js';
+import { MessageRetryManager } from '../public-api.js';
 import { proto } from '../../WAProto/index.js';

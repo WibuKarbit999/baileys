@@ -1,6 +1,23 @@
-export function makeOrderedDictionary(idGetter) {
+/* Elaina Baileys maintained distribution. Upstream notices and license are preserved in LICENSE and NOTICE.md. */
+export function makeOrderedDictionary(idGetter, { maxItems = 0 } = {}) {
     const array = [];
     const dict = {};
+    const trimFromStart = () => {
+        while (maxItems > 0 && array.length > maxItems) {
+            const removed = array.shift();
+            if (removed) {
+                delete dict[idGetter(removed)];
+            }
+        }
+    };
+    const trimFromEnd = () => {
+        while (maxItems > 0 && array.length > maxItems) {
+            const removed = array.pop();
+            if (removed) {
+                delete dict[idGetter(removed)];
+            }
+        }
+    };
     const get = (id) => dict[id];
     const update = (item) => {
         const id = idGetter(item);
@@ -19,9 +36,11 @@ export function makeOrderedDictionary(idGetter) {
         else {
             if (mode === 'append') {
                 array.push(item);
+                trimFromStart();
             }
             else {
                 array.splice(0, 0, item);
+                trimFromEnd();
             }
             dict[id] = item;
         }
@@ -73,6 +92,7 @@ export function makeOrderedDictionary(idGetter) {
         toJSON: () => array,
         fromJSON: (newItems) => {
             array.splice(0, array.length, ...newItems);
+            trimFromStart();
         }
     };
 }

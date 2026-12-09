@@ -1,6 +1,7 @@
+/* Elaina Baileys maintained distribution. Upstream notices and license are preserved in LICENSE and NOTICE.md. */
 import { spawn } from 'node:child_process';
-const PREBUFFER_CHUNKS = 25;
-const REBUFFER_CHUNKS = 10;
+const PREBUFFER_CHUNKS = 12;
+const REBUFFER_CHUNKS = 6;
 const MAX_QUEUED_CHUNKS = 1024;
 const RESUME_QUEUE_CHUNKS = 256;
 const RESYNC_AFTER_MS = 250;
@@ -33,7 +34,6 @@ export class AudioFeeder {
         this._startedAtMs = 0;
         this._emitIndex = 0;
         this._buffering = true;
-        this._hasStarted = false;
         this._running = false;
         this._chunkSamples = this.framesPerChunk * this.channels;
         this._chunkBytes = this._chunkSamples * Float32Array.BYTES_PER_ELEMENT;
@@ -51,16 +51,6 @@ export class AudioFeeder {
     get idle() {
         return this._idle;
     }
-    stats() {
-        return {
-            queued: this._queue.length,
-            underflow: this.underflowChunks,
-            rebuffers: this.rebuffers,
-            dropped: this.droppedChunks,
-            emitted: this.chunksEmitted,
-            produced: this.bytesProduced,
-        };
-    }
     enqueue(source) {
         const tracks = Array.isArray(source) ? source : [source];
         for (const track of tracks) {
@@ -68,9 +58,7 @@ export class AudioFeeder {
                 this._playlist.push(track);
             }
         }
-        // Hanya auto-advance kalau memang idle. Saat decoder sudah selesai tapi queue
-        // masih diputar, _proc null bukan berarti track selesai (jangan potong track).
-        if (this._running && !this._current && !this._proc) {
+        if (this._running && !this._proc) {
             this._advance();
         }
         return this._playlist.length;
@@ -79,12 +67,10 @@ export class AudioFeeder {
         this._playlist = [];
     }
     skip() {
-        if (!this._proc && !this._queue.length && !this._pendingBytes) {
+        if (!this._proc) {
             return false;
         }
         this._stopSource();
-        // Buang audio track lama yang sudah ter-decode di depan (buffer bisa sampai 20 dtk).
-        this._queue = [];
         this._advance();
         return true;
     }
@@ -95,7 +81,6 @@ export class AudioFeeder {
         this._running = true;
         this._idle = false;
         this._buffering = true;
-        this._hasStarted = false;
         this._emitIndex = 0;
         this._startedAtMs = 0;
         const initial = playlist ?? (this.source ? [this.source] : []);
@@ -116,22 +101,18 @@ export class AudioFeeder {
         this._pendingBytes = 0;
         this._queue = [];
         this._buffering = true;
-        this._hasStarted = false;
     }
     _stopSource() {
         const proc = this._proc;
         this._proc = null;
         if (proc) {
             proc.stdout?.removeAllListeners('data');
-            proc.removeAllListeners('close');
+            proc.removeAllListeners('exit');
             try {
                 proc.kill?.('SIGTERM');
             }
             catch {}
         }
-        // Sisa byte dari track lama jangan tercampur ke track berikutnya.
-        this._pendingParts = [];
-        this._pendingBytes = 0;
     }
     _advance() {
         const next = this._playlist.shift();
@@ -167,7 +148,15 @@ export class AudioFeeder {
         proc.stderr.on('data', chunk => {
             process.stderr.write(`[AudioFeeder] ${chunk.toString().trim()}\n`);
         });
-        proc.on('close', code => {
+        proc.on('error', err => {
+            if (this._proc !== proc) {
+                return;
+            }
+            process.stderr.write(`[AudioFeeder] ffmpeg error: ${err?.message || err}\n`);
+            this._proc = null;
+            this._sourceEnded = true;
+        });
+        proc.on('exit', code => {
             if (this._proc !== proc) {
                 return;
             }
@@ -176,35 +165,24 @@ export class AudioFeeder {
             }
             this._proc = null;
             this._sourceEnded = true;
-            // Flush sisa byte yang sudah terbaca tapi belum jadi chunk.
-            this._drainPending();
         });
     }
     _resolveInputArgs(source = this.source) {
         if (!source || source === 'silence') {
-            // Sumber sintetis murah: biarkan realtime supaya tidak membuang CPU/pipe.
             return ['-re', '-f', 'lavfi', '-i', `aevalsrc=0:d=3600:s=${this.sampleRate}`];
         }
         if (source.startsWith('lavfi:')) {
             return ['-re', '-f', 'lavfi', '-i', source.slice('lavfi:'.length)];
         }
-        // File/URL: JANGAN pakai -re. Biarkan decoder jalan di depan mengisi queue,
-        // jadi event-loop jitter tidak langsung menyebabkan underflow/gap.
-        return ['-i', source];
+        return ['-re', '-i', source];
     }
     _absorb(chunk) {
         this._pendingParts.push(chunk);
         this._pendingBytes += chunk.length;
-        this._drainPending();
-    }
-    _drainPending() {
         while (this._pendingBytes >= this._chunkBytes) {
             if (this._queue.length >= MAX_QUEUED_CHUNKS) {
-                if (this._proc) {
-                    this._proc.stdout.pause();
-                    return;
-                }
-                // Proses sudah selesai: sisa tail tetap harus masuk queue.
+                this._proc?.stdout.pause();
+                return;
             }
             this._queue.push(this._takeChunk());
         }
@@ -240,16 +218,13 @@ export class AudioFeeder {
         if (!this._running) {
             return;
         }
-        const now = performance.now();
         if (this._startedAtMs === 0) {
-            this._startedAtMs = now;
+            this._startedAtMs = Date.now();
         }
-        let target = this._startedAtMs + this._emitIndex * this._chunkIntervalMs;
+        const target = this._startedAtMs + this._emitIndex * this._chunkIntervalMs;
+        const now = Date.now();
         if (now - target > RESYNC_AFTER_MS) {
-            // Terlalu jauh tertinggal (mis. GC/CPU spike). Lewati bagian yang hilang
-            // daripada menumpuk burst chunk yang membuat audio makin parah.
             this._startedAtMs = now - this._emitIndex * this._chunkIntervalMs;
-            target = this._startedAtMs + this._emitIndex * this._chunkIntervalMs;
         }
         this._emitTimer = setTimeout(() => {
             this._emitTimer = null;
@@ -260,9 +235,6 @@ export class AudioFeeder {
         if (!this._running && !this._proc) {
             return;
         }
-        if (!this._proc && this._pendingBytes) {
-            this._drainPending();
-        }
         if (this._sourceEnded && !this._queue.length && !this._pendingBytes) {
             this._sourceEnded = false;
             const finished = this._current;
@@ -270,35 +242,25 @@ export class AudioFeeder {
             this.onTrackEnd(finished);
             this._advance();
         }
-        // Prebuffer hanya untuk awal playback. Setelah mulai, jangan pernah berhenti
-        // mengirim chunk: WASM capture mengharapkan cadence tetap tiap chunk.
-        if (!this._hasStarted) {
-            if (this._buffering && this._queue.length < PREBUFFER_CHUNKS && this._proc) {
+        if (this._buffering) {
+            if (this._queue.length < PREBUFFER_CHUNKS && this._proc) {
                 this._startedAtMs = 0;
                 this._emitIndex = 0;
-                // Poll santai, jangan setTimeout(0) berulang saat menunggu prebuffer.
-                this._emitTimer = setTimeout(() => {
-                    this._emitTimer = null;
-                    this._tick();
-                }, 10);
+                this._schedule();
                 return;
             }
             this._buffering = false;
         }
         const chunk = this._queue.shift();
         if (chunk) {
-            this._hasStarted = true;
             this.onChunk(chunk);
         }
         else {
-            // Underflow: kirim silence supaya timeline WASM tidak melompat.
-            // Saat memang idle (tidak ada track), silence ini normal, bukan underflow.
-            if (this._current || this._proc) {
-                this.underflowChunks += 1;
-            }
+            this.underflowChunks += 1;
             this.onChunk(new Float32Array(this._chunkSamples));
             if (this._proc) {
                 this.rebuffers += 1;
+                this._buffering = true;
             }
         }
         this.chunksEmitted += 1;
@@ -308,7 +270,6 @@ export class AudioFeeder {
         }
         if (this._proc?.stdout.isPaused() && this._queue.length <= RESUME_QUEUE_CHUNKS) {
             this._proc.stdout.resume();
-            this._drainPending();
         }
         this._schedule();
     }

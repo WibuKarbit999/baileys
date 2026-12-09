@@ -1,38 +1,37 @@
-import { TTLCache } from '../Utils/ttl-cache.js';
+/* Elaina Baileys maintained distribution. Upstream notices and license are preserved in LICENSE and NOTICE.md. */
+import { TTLCache } from '../internal/ttl-cache.js';
 import { Boom } from '@hapi/boom';
 import { randomBytes } from 'crypto';
 import { proto } from '../../WAProto/index.js';
 import { BIZ_BOT_SUPPORT_PAYLOAD, DEFAULT_CACHE_TTLS, MAX_OUTBOUND_RESEND_ENTRIES, MEMBER_LABEL_MAX_LENGTH, WA_DEFAULT_EPHEMERAL } from '../Defaults/index.js';
-import { aggregateMessageKeysNotFromMe, assertMediaContent, assertMeId, bindWaitForEvent, decryptMediaRetryData, DEF_MEDIA_HOST, delay, encodeNewsletterMessage, encodeSignedDeviceIdentity, encodeWAMessage, encryptMediaRetryRequest, extractDeviceJids, generateMessageIDV2, generateParticipantHashV2, generateWAMessage, generateWAMessageFromContent, getPollOptionHash, getStatusCodeForMediaRetry, getUrlFromDirectPath, getWAUploadToServer, hasValidAlbumMedia, MessageRetryManager, normalizeMessageContent, parseAndInjectE2ESessions, prepareWAMessageMedia, shouldIncludeBizBinaryNode, unixTimestampSeconds } from '../Utils/index.js';
+import { aggregateMessageKeysNotFromMe, assertMediaContent, assertMeId, bindWaitForEvent, decryptMediaRetryData, DEF_MEDIA_HOST, delay, encodeNewsletterMessage, encodeSignedDeviceIdentity, encodeWAMessage, encryptMediaRetryRequest, extractDeviceJids, generateMessageIDV2, generateParticipantHashV2, generateWAMessage, generateWAMessageFromContent, getPollOptionHash, getStatusCodeForMediaRetry, getUrlFromDirectPath, getWAUploadToServer, hasValidAlbumMedia, MessageRetryManager, normalizeMessageContent, parseAndInjectE2ESessions, prepareWAMessageMedia, shouldIncludeBizBinaryNode, unixTimestampSeconds } from '../public-api.js';
 import { AssociationType } from '../Types/index.js';
-import { makeStatusMentionMessage } from '../Utils/modern-messages.js';
-import { commitSenderKeyDelivery, pickSenderKeyRecipients, senderKeyResetSummary } from '../Utils/sender-key-memory.js';
-import { describeUnusableGroupMetadata, isUsableGroupMetadata } from '../Utils/group-metadata-cache.js';
-import { getUrlInfo } from '../Utils/link-preview.js';
-import { makeKeyedMutex, makeMutex } from '../Utils/make-mutex.js';
-import { getMessageReportingToken, shouldIncludeReportingToken } from '../Utils/reporting-utils.js';
-import { buildMergedTcTokenIndexWrite, isTcTokenExpired, resolveIssuanceJid, resolveTcTokenJid, shouldSendNewTcToken, storeTcTokensFromIqResult } from '../Utils/tc-token-utils.js';
+import { makeStatusMentionMessage } from '../messages/modern.js';
+import { commitSenderKeyDelivery, pickSenderKeyRecipients, senderKeyResetSummary } from '../Signal/sender-key-memory.js';
+import { describeUnusableGroupMetadata, isUsableGroupMetadata } from '../groups/cache.js';
+import { getUrlInfo } from '../messages/link-preview.js';
+import { makeKeyedMutex, makeMutex } from '../internal/mutex.js';
+import { getMessageReportingToken, shouldIncludeReportingToken } from '../telemetry/reporting.js';
+import { buildMergedTcTokenIndexWrite, isTcTokenExpired, resolveIssuanceJid, resolveTcTokenJid, shouldSendNewTcToken, storeTcTokensFromIqResult } from '../protocol/tc-token.js';
 import { areJidsSameUser, getBinaryNodeChild, getBinaryNodeChildren, getBizBinaryNode, isHostedLidUser, isHostedPnUser, isJidBot, isJidGroup, isJidMetaAI, isJidNewsletter, isLidUser, isPnUser, jidDecode, jidEncode, jidNormalizedUser, PSA_WID, S_WHATSAPP_NET } from '../WABinary/index.js';
+import { prepareAudioStickerMessage } from '../messages/features/audio-sticker.js';
+import { getChatThemeExamples, isChatThemeExample, prepareChatThemeMessages } from '../chat/theme.js';
 import { USyncQuery, USyncUser } from '../WAUSync/index.js';
 import { makeNewsletterSocket } from './newsletter.js';
-export const buildMemberLabelMessage = (jid, memberLabel, options = {}) => {
+export const buildMemberLabelMessage = (jid, memberLabel) => {
     if (!isJidGroup(jid)) {
         throw new Boom('a member label belongs to a group, so jid must be a group jid', { statusCode: 400, data: { jid } });
     }
     const label = memberLabel === undefined || memberLabel === null ? '' : String(memberLabel).slice(0, MEMBER_LABEL_MAX_LENGTH);
-    const labelPayload = {
-        label,
-        labelTimestamp: unixTimestampSeconds()
-    };
-    if (typeof options?.showAdminBadge === 'boolean') {
-        labelPayload.showAdminBadge = options.showAdminBadge;
-    }
     return {
         label,
         content: {
             protocolMessage: {
                 type: proto.Message.ProtocolMessage.Type.GROUP_MEMBER_LABEL_CHANGE,
-                memberLabel: labelPayload
+                memberLabel: {
+                    label,
+                    labelTimestamp: unixTimestampSeconds()
+                }
             }
         },
         node: {
@@ -79,9 +78,22 @@ export const makeMessagesSocket = (config) => {
     let mediaConn;
 
     let mediaHost = DEF_MEDIA_HOST;
+    const safeAwaitMediaConn = async () => {
+        if (!mediaConn) {
+            return undefined;
+        }
+        try {
+            return await mediaConn;
+        }
+        catch (err) {
+            logger.warn({ err }, 'previous media_conn fetch failed, will retry');
+            mediaConn = undefined;
+            return undefined;
+        }
+    };
     const refreshMediaConn = async (forceGet = false) => {
         return mediaConnMutex.mutex('media-conn', async () => {
-            const media = await mediaConn;
+            const media = await safeAwaitMediaConn();
             if (!media || forceGet || new Date().getTime() - media.fetchDate.getTime() > media.ttl * 1000) {
                 mediaConn = (async () => {
                     const result = await query({
@@ -313,7 +325,7 @@ export const makeMessagesSocket = (config) => {
     };
 
     const updateMemberLabel = async (jid, memberLabel, options = {}) => {
-        const { label, content, node } = buildMemberLabelMessage(jid, memberLabel, options);
+        const { label, content, node } = buildMemberLabelMessage(jid, memberLabel);
         const messageId = await relayMessage(jid, content, {
             ...options,
             additionalNodes: [node, ...(options.additionalNodes ?? [])]
@@ -454,7 +466,7 @@ export const makeMessagesSocket = (config) => {
         }
         return { nodes, shouldIncludeDeviceIdentity };
     };
-    const relayMessage = async (jid, message, { messageId: msgId, participant, additionalAttributes, additionalNodes, useUserDevicesCache, useCachedGroupMetadata, addBizAttributes, statusJidList }) => {
+    const relayMessage = async (jid, message, { messageId: msgId, participant, additionalAttributes, additionalNodes, useUserDevicesCache, useCachedGroupMetadata, addBizAttributes, statusJidList, mediaType: forcedMediaType, messageType: forcedMessageType }) => {
         const meId = assertMeId(authState.creds);
         const meLid = authState.creds.me?.lid;
         const isRetryResend = Boolean(participant?.jid);
@@ -500,10 +512,11 @@ export const makeMessagesSocket = (config) => {
         await authState.keys.transaction(async () => {
 
             const innerMessage = normalizeMessageContent(message);
-            const mediaType = getMediaType(innerMessage);
+            const mediaType = forcedMediaType ?? getMediaType(innerMessage);
             if (mediaType) {
                 extraAttrs['mediatype'] = mediaType;
             }
+            const stanzaType = forcedMessageType ?? getMessageType(innerMessage);
             if (isNewsletter) {
                 const patched = patchMessageBeforeSending ? await patchMessageBeforeSending(message, []) : message;
                 const bytes = encodeNewsletterMessage(patched);
@@ -543,7 +556,7 @@ export const makeMessagesSocket = (config) => {
                     attrs: {
                         to: jid,
                         id: msgId,
-                        type: getMessageType(innerMessage),
+                        type: stanzaType,
                         ...(additionalAttributes || {})
                     },
                     content: binaryNodeContent
@@ -842,7 +855,7 @@ export const makeMessagesSocket = (config) => {
                 attrs: {
                     id: msgId,
                     to: destinationJid,
-                    type: getMessageType(innerMessage),
+                    type: stanzaType,
                     ...(additionalAttributes || {})
                 },
                 content: binaryNodeContent
@@ -1017,15 +1030,6 @@ export const makeMessagesSocket = (config) => {
         if (message.imageMessage) {
             return 'image';
         }
-        else if (message.instantImageMessage) {
-            return 'instant_image';
-        }
-        else if (message.instantVideoMessage) {
-            return 'instant_video';
-        }
-        else if (message.ptvMessage) {
-            return 'ptv';
-        }
         else if (message.videoMessage) {
             return message.videoMessage.gifPlayback ? 'gif' : 'video';
         }
@@ -1157,11 +1161,13 @@ export const makeMessagesSocket = (config) => {
             }
         };
         const parent = await generateWAMessage(jid, parentContent, { ...genOpts, messageId: generateMessageIDV2(userJid) });
-        parent.message[mediaKey].contextInfo = { ...(parent.message[mediaKey].contextInfo || {}), pairedMediaType: parentPaired };
+        const parentInner = normalizeMessageContent(parent.message);
+        parentInner[mediaKey].contextInfo = { ...(parentInner[mediaKey].contextInfo || {}), pairedMediaType: parentPaired };
         await relayMessage(jid, parent.message, { messageId: parent.key.id, ...relayOpts });
         emit(parent);
         const child = await generateWAMessage(jid, isVideo ? { video: hdSource } : { image: hdSource }, { ...genOpts, messageId: generateMessageIDV2(userJid) });
-        child.message[mediaKey].contextInfo = { ...(child.message[mediaKey].contextInfo || {}), pairedMediaType: childPaired };
+        const childInner = normalizeMessageContent(child.message);
+        childInner[mediaKey].contextInfo = { ...(childInner[mediaKey].contextInfo || {}), pairedMediaType: childPaired };
         child.message.messageContextInfo = { ...(child.message.messageContextInfo || {}), messageAssociation: { parentMessageKey: parent.key, associationType: association } };
         await relayMessage(jid, child.message, { messageId: child.key.id, ...relayOpts });
         emit(child);
@@ -1201,6 +1207,74 @@ export const makeMessagesSocket = (config) => {
         emit(child);
         return parent;
     };
+    const sendStAudioMessage = async (jid, content, options = {}) => {
+        const userJid = authState.creds.me.id;
+        const genOpts = {
+            logger,
+            userJid,
+            upload: waUploadToServer,
+            mediaCache: config.mediaCache,
+            options: config.options,
+            ...options,
+            jid
+        };
+        const message = await prepareAudioStickerMessage(content, genOpts);
+        const fullMsg = generateWAMessageFromContent(jid, message, {
+            ...genOpts,
+            messageId: generateMessageIDV2(userJid)
+        });
+        await relayMessage(jid, fullMsg.message, {
+            messageId: fullMsg.key.id,
+            useCachedGroupMetadata: options.useCachedGroupMetadata,
+            statusJidList: options.statusJidList,
+            additionalAttributes: options.additionalAttributes,
+            additionalNodes: options.additionalNodes
+        });
+        if (config.emitOwnEvents) {
+            process.nextTick(() => { messageMutex.mutex(() => upsertMessage(fullMsg, 'append')); });
+        }
+        return fullMsg;
+    };
+    const setThemeGroup = async (jid, content, options = {}) => {
+        if (!isJidGroup(jid)) {
+            throw new Boom('setThemeGroup only accepts a group jid', { statusCode: 400, data: { jid } });
+        }
+        if (isChatThemeExample(content)) {
+            return getChatThemeExamples();
+        }
+        const userJid = authState.creds.me.id;
+        const genOpts = {
+            logger,
+            userJid,
+            upload: waUploadToServer,
+            mediaCache: config.mediaCache,
+            options: config.options,
+            ...options,
+            jid
+        };
+        const messages = await prepareChatThemeMessages(content, genOpts);
+        let fullMsg;
+        for (const message of messages) {
+            const currentMsg = generateWAMessageFromContent(jid, message, {
+                ...genOpts,
+                messageId: generateMessageIDV2(userJid)
+            });
+            fullMsg = currentMsg;
+            await relayMessage(jid, currentMsg.message, {
+                messageId: currentMsg.key.id,
+                mediaType: 'chat_theme',
+                messageType: 'media',
+                useCachedGroupMetadata: options.useCachedGroupMetadata,
+                statusJidList: options.statusJidList,
+                additionalAttributes: options.additionalAttributes,
+                additionalNodes: options.additionalNodes
+            });
+            if (config.emitOwnEvents) {
+                process.nextTick(() => { messageMutex.mutex(() => upsertMessage(currentMsg, 'append')); });
+            }
+        }
+        return fullMsg;
+    };
     return {
         ...sock,
         userDevicesCache,
@@ -1210,6 +1284,10 @@ export const makeMessagesSocket = (config) => {
         relayMessage,
         sendHD,
         sendImgVid,
+        sendStAudioMessage,
+        setThemeGroup,
+        setThemGroup: setThemeGroup,
+        setTgemGroup: setThemeGroup,
         outboundResendCache,
         sendReceipt,
         sendReceipts,

@@ -1,15 +1,18 @@
-import { TTLCache } from '../Utils/ttl-cache.js';
+/* Elaina Baileys maintained distribution. Upstream notices and license are preserved in LICENSE and NOTICE.md. */
+import { TTLCache } from '../internal/ttl-cache.js';
 import { Boom } from '@hapi/boom';
 import { proto } from '../../WAProto/index.js';
 import { DEFAULT_CACHE_TTLS, HISTORY_SYNC_PAUSED_TIMEOUT_MS, PROCESSABLE_HISTORY_TYPES } from '../Defaults/index.js';
 import { ALL_WA_PATCH_NAMES, SPAM_FLOWS } from '../Types/index.js';
 import { SyncState } from '../Types/State.js';
-import { chatModificationToAppPatch, decodePatches, decodeSyncdSnapshot, encodeSyncdPatch, ensureLTHashStateVersion, extractSyncdPatches, generateProfilePicture, getHistoryMsg, isAppStateSyncIrrecoverable, isMissingKeyError, MAX_SYNC_ATTEMPTS, newLTHashState, processSyncAction } from '../Utils/index.js';
-import { makeMutex } from '../Utils/make-mutex.js';
-import processMessage from '../Utils/process-message.js';
-import { buildTcTokenFromJid } from '../Utils/tc-token-utils.js';
-import { isUsernamePin, stripUsernamePrefix, validateUsername } from '../Utils/username.js';
+import { chatModificationToAppPatch, decodePatches, decodeSyncdSnapshot, encodeSyncdPatch, ensureLTHashStateVersion, extractSyncdPatches, generateProfilePicture, getHistoryMsg, isAppStateSyncIrrecoverable, isMissingKeyError, MAX_SYNC_ATTEMPTS, newLTHashState, processSyncAction } from '../public-api.js';
+import { makeMutex } from '../internal/mutex.js';
+import processMessage from '../messages/process.js';
+import { buildTcTokenFromJid } from '../protocol/tc-token.js';
+import { isUsernamePin, stripUsernamePrefix, validateUsername } from '../username/index.js';
 import { executeWMexQuery as genericExecuteWMexQuery } from './mex.js';
+import { buildContactDiscoveryInput, buildContactsDeltaSyncInput, buildGroupEmailInviteRemindInput, buildGroupEmailInvitesCreateInput, buildGroupEmailInvitesQueryInput, buildMembershipApprovalRequestsVariables, buildMembershipFormVariables, parseOrgMemberPnLidChange } from './mex-jobs.js';
+import { buildSharableEventCreateInput, buildSharableEventGetInput, buildSharableEventIdInput, buildSharableEventInvitationsInput, buildSharableEventInviteLinkInput, buildSharableEventListInput, buildSharableEventPlaceSearchInput, buildSharableEventReconcileInput, buildSharableEventRsvpInput, buildSharableEventUpdateInput } from './sharable-events.js';
 import { QueryIds, XWAPaths } from '../Types/Mex.js';
 import { getBinaryNodeChild, getBinaryNodeChildren, isHostedLidUser, isHostedPnUser, isJidGroup, isLidUser, isPnUser, jidDecode, jidNormalizedUser, reduceBinaryNodeToDictionary, S_WHATSAPP_NET } from '../WABinary/index.js';
 import { USyncQuery, USyncUser } from '../WAUSync/index.js';
@@ -334,7 +337,7 @@ export const makeChatsSocket = (config) => {
         return {
             username: info?.username ?? null,
             state: info?.state ?? null,
-            pin: info?.pin ?? null
+            pin: isUsernamePin(info?.pin) ? info.pin : null
         };
     };
     const assertUsername = (username) => {
@@ -381,7 +384,7 @@ export const makeChatsSocket = (config) => {
         return response?.result === 'SUCCESS';
     };
     const removeUsernamePin = async () => {
-        const response = await executeWMexQuery({ pin: null }, QueryIds.USERNAME_PIN_SET, XWAPaths.xwa2_username_pin_set);
+        const response = await executeWMexQuery({}, QueryIds.USERNAME_PIN_SET, XWAPaths.xwa2_username_pin_set);
         return response?.result === 'SUCCESS';
     };
     const updateTextStatus = async (text, options = {}) => {
@@ -398,16 +401,98 @@ export const makeChatsSocket = (config) => {
         const list = (Array.isArray(jids) ? jids : [jids]).map(jid => ({ jid: jidNormalizedUser(jid) }));
         return executeWMexQuery({ input: list }, QueryIds.TEXT_STATUS_LIST, XWAPaths.xwa2_text_status_list);
     };
+    const contactDiscovery = async (contacts, options = {}) => {
+        const input = buildContactDiscoveryInput(contacts, options.context);
+        return executeWMexQuery({ input }, QueryIds.CONTACT_DISCOVERY, XWAPaths.xwa2_contact_discovery);
+    };
+    const contactsDeltaSync = async (options = {}) => {
+        const input = buildContactsDeltaSyncInput(options);
+        return executeWMexQuery({ input }, QueryIds.CONTACTS_DELTA_SYNC, XWAPaths.xwa2_contacts_delta_sync);
+    };
+    const fetchMembershipApprovalRequests = async (groupId, options = {}) => {
+        const variables = buildMembershipApprovalRequestsVariables(groupId, options);
+        const response = await executeWMexQuery(variables, QueryIds.GROUP_MEMBERSHIP_APPROVAL_REQUESTS, XWAPaths.xwa2_group_query_by_id);
+        return response?.membership_approval_requests?.edges ?? [];
+    };
+    const fetchGroupMembershipFormForJoin = async (surface) => {
+        const { queryId, variables } = buildMembershipFormVariables(surface);
+        return executeWMexQuery(variables, queryId, XWAPaths.xwa2_group_query_by_id);
+    };
+    const createGroupEmailInvites = async (groupId, emails) => {
+        return executeWMexQuery({ input: buildGroupEmailInvitesCreateInput(groupId, emails) }, QueryIds.GROUP_EMAIL_INVITES_CREATE, XWAPaths.xwa2_group_create_email_invites);
+    };
+    const fetchGroupEmailInvites = async (groupId) => {
+        return executeWMexQuery({ input: buildGroupEmailInvitesQueryInput(groupId) }, QueryIds.GROUP_EMAIL_INVITES_QUERY, XWAPaths.xwa2_group_query_email_invites);
+    };
+    const remindGroupEmailInvite = async (groupId, inviteId) => {
+        return executeWMexQuery({ input: buildGroupEmailInviteRemindInput(groupId, inviteId) }, QueryIds.GROUP_EMAIL_INVITES_REMIND, XWAPaths.xwa2_group_remind_email_invite);
+    };
+    const handleOrgMemberPnLidChange = (notification) => parseOrgMemberPnLidChange(notification);
+    const getSharableEvent = async (eventId, options = {}) => {
+        return executeWMexQuery({ input: buildSharableEventGetInput(eventId, options) }, QueryIds.SHARABLE_EVENT_GET, 'xwa_event_get');
+    };
+    const listSharableEvents = async (options = {}) => {
+        return executeWMexQuery({ input: buildSharableEventListInput(options) }, QueryIds.SHARABLE_EVENT_LIST, 'xwa_event_list');
+    };
+    const createSharableEvent = async (input = {}) => {
+        return executeWMexQuery({ input: buildSharableEventCreateInput(input) }, QueryIds.SHARABLE_EVENT_CREATE, 'xwa_event_create');
+    };
+    const updateSharableEvent = async (input = {}) => {
+        return executeWMexQuery({ input: buildSharableEventUpdateInput(input) }, QueryIds.SHARABLE_EVENT_UPDATE, 'xwa_event_update');
+    };
+    const deleteSharableEvent = async (eventId) => {
+        const response = await executeWMexQuery({ input: buildSharableEventIdInput(eventId) }, QueryIds.SHARABLE_EVENT_DELETE, 'xwa_event_delete');
+        return response?.success === true;
+    };
+    const leaveSharableEvent = async (eventId) => {
+        const response = await executeWMexQuery({ input: buildSharableEventIdInput(eventId) }, QueryIds.SHARABLE_EVENT_LEAVE, 'xwa_event_remove_self_invitation');
+        return response?.success === true;
+    };
+    const joinSharableEventViaLink = async (linkToken, rsvp = 'going', extraGuestCount) => {
+        return executeWMexQuery({ input: { link_token: linkToken, ...buildSharableEventRsvpInput(rsvp, extraGuestCount) } }, QueryIds.SHARABLE_EVENT_JOIN_VIA_LINK, 'xwa_event_join_via_link');
+    };
+    const updateSharableEventRsvp = async (eventId, rsvp = 'going', extraGuestCount) => {
+        return executeWMexQuery({ input: { event_id: eventId, ...buildSharableEventRsvpInput(rsvp, extraGuestCount) } }, QueryIds.SHARABLE_EVENT_UPDATE_RSVP, 'event_update_rsvp');
+    };
+    const getOrCreateSharableEventInviteLink = async (eventId, pushname = '') => {
+        const response = await executeWMexQuery({ input: buildSharableEventInviteLinkInput(eventId, pushname) }, QueryIds.SHARABLE_EVENT_INVITE_LINK_GET, 'xwa_event_get_or_create_invite_link');
+        return { linkToken: response?.link_token ?? null };
+    };
+    const rotateSharableEventInviteLink = async (eventId, pushname = '') => {
+        const response = await executeWMexQuery({ input: buildSharableEventInviteLinkInput(eventId, pushname) }, QueryIds.SHARABLE_EVENT_INVITE_LINK_ROTATE, 'xwa_event_rotate_invite_link');
+        return { linkToken: response?.link_token ?? null };
+    };
+    const invalidateSharableEventInviteLink = async (eventId) => {
+        const response = await executeWMexQuery({ input: buildSharableEventIdInput(eventId) }, QueryIds.SHARABLE_EVENT_INVITE_LINK_INVALIDATE, 'xwa_event_invalidate_invite_link');
+        return response?.success === true;
+    };
+    const addSharableEventInvitations = async (eventId, userIds) => {
+        return executeWMexQuery({ input: buildSharableEventInvitationsInput(eventId, userIds) }, QueryIds.SHARABLE_EVENT_ADD_INVITATIONS, 'event_add_invitations');
+    };
+    const removeSharableEventInvitations = async (eventId, userIds) => {
+        return executeWMexQuery({ input: buildSharableEventInvitationsInput(eventId, userIds) }, QueryIds.SHARABLE_EVENT_REMOVE_INVITATIONS, 'xwa_event_remove_invitations');
+    };
+    const previewSharableEventLink = async (linkToken) => {
+        return executeWMexQuery({ input: { link_token: linkToken } }, QueryIds.SHARABLE_EVENT_LINK_PREVIEW, 'xwa_event_get_link_preview');
+    };
+    const listSharableEventPresetCovers = async () => {
+        return executeWMexQuery({ input: {} }, QueryIds.SHARABLE_EVENT_PRESET_COVERS, 'xwa_event_list_preset_cover_images');
+    };
+    const searchSharableEventPlaces = async (query, center) => {
+        return executeWMexQuery({ input: buildSharableEventPlaceSearchInput(query, center) }, QueryIds.SHARABLE_EVENT_PLACE_SEARCH, 'whatsapp_maps_typeahead');
+    };
+    const validateSharableEventIds = async (eventIds) => {
+        return executeWMexQuery({ input: buildSharableEventReconcileInput(eventIds) }, QueryIds.SHARABLE_EVENT_RECONCILE, 'xwa_event_validate_cached_event_ids');
+    };
     const fetchAbout = async (jid) => {
-        const { user } = jidDecode(jidNormalizedUser(jid)) || {};
-        if (!user) {
-            throw new Boom('Invalid user jid', { statusCode: 400 });
-        }
-        const response = await executeWMexQuery({ user: { user_id: user } }, QueryIds.ABOUT_STATUS, XWAPaths.xwa2_users_updates_since);
-        const updates = Array.isArray(response) ? response[0]?.updates : undefined;
+        const normalized = jidNormalizedUser(jid);
+        const usyncQuery = new USyncQuery().withStatusProtocol();
+        usyncQuery.withUser(new USyncUser().withId(normalized));
+        const response = await sock.executeUSyncQuery(usyncQuery);
+        const entry = response?.list?.find(item => item.id === normalized) ?? response?.list?.[0];
         return {
-            jid: jidNormalizedUser(jid),
-            status: updates?.[0]?.text ?? null,
+            jid: normalized,
+            status: entry?.status?.status ?? null,
             response
         };
     };
@@ -1143,11 +1228,16 @@ export const makeChatsSocket = (config) => {
     };
     const upsertMessage = ev.createBufferedFunction(async (msg, type) => {
         ev.emit('messages.upsert', { messages: [msg], type });
-        if (!!msg.pushName) {
+        const learnedUsername = msg.key.participantUsername || (!msg.key.fromMe ? msg.key.remoteJidUsername : undefined);
+        if (!!msg.pushName || !!learnedUsername) {
             let jid = msg.key.fromMe ? authState.creds.me.id : msg.key.participant || msg.key.remoteJid;
             jid = jidNormalizedUser(jid);
             if (!msg.key.fromMe) {
-                ev.emit('contacts.update', [{ id: jid, notify: msg.pushName, verifiedName: msg.verifiedBizName }]);
+                const contactUpdate = { id: jid, notify: msg.pushName, verifiedName: msg.verifiedBizName };
+                if (learnedUsername) {
+                    contactUpdate.username = learnedUsername;
+                }
+                ev.emit('contacts.update', [contactUpdate]);
             }
 
             if (msg.key.fromMe && msg.pushName && authState.creds.me?.name !== msg.pushName) {
@@ -1445,6 +1535,31 @@ export const makeChatsSocket = (config) => {
         checkUsernameAvailability,
         updateTextStatus,
         fetchTextStatus,
+        contactDiscovery,
+        contactsDeltaSync,
+        fetchMembershipApprovalRequests,
+        fetchGroupMembershipFormForJoin,
+        createGroupEmailInvites,
+        fetchGroupEmailInvites,
+        remindGroupEmailInvite,
+        handleOrgMemberPnLidChange,
+        getSharableEvent,
+        listSharableEvents,
+        createSharableEvent,
+        updateSharableEvent,
+        deleteSharableEvent,
+        leaveSharableEvent,
+        joinSharableEventViaLink,
+        updateSharableEventRsvp,
+        getOrCreateSharableEventInviteLink,
+        rotateSharableEventInviteLink,
+        invalidateSharableEventInviteLink,
+        addSharableEventInvitations,
+        removeSharableEventInvitations,
+        previewSharableEventLink,
+        listSharableEventPresetCovers,
+        searchSharableEventPlaces,
+        validateSharableEventIds,
         fetchAbout,
         fetchServerLinkPreview,
         fetchUserNotices,

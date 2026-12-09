@@ -1,3 +1,4 @@
+/* Elaina Baileys maintained distribution. Upstream notices and license are preserved in LICENSE and NOTICE.md. */
 import WebSocket from 'ws';
 import { DEFAULT_ORIGIN } from '../../Defaults/index.js';
 import { AbstractSocketClient } from './types.js';
@@ -37,6 +38,10 @@ export class WebSocketClient extends AbstractSocketClient {
     }
     async close() {
         if (!this.socket) {
+            return;
+        }
+        if (this.socket.readyState === WebSocket.CLOSED) {
+            this.socket = null;
             return;
         }
         const closePromise = new Promise(resolve => {

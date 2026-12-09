@@ -1,3 +1,4 @@
+/* Elaina Baileys maintained distribution. Upstream notices and license are preserved in LICENSE and NOTICE.md. */
 export function makeGroupsSocket(config: any): {
     groupQuery: (jid: any, type: any, content: any) => Promise<any>;
     groupMetadata: (jid: any) => Promise<{
@@ -256,8 +257,18 @@ export function makeGroupsSocket(config: any): {
     sendWAMBuffer: (wamBuffer: any) => Promise<any>;
     executeUSyncQuery: (usyncQuery: any) => Promise<any>;
     onWhatsApp: (...phoneNumber: any[]) => Promise<any>;
-    onWhatsAppUsername: (...usernames: any[]) => Promise<any>;
-    getUsernames: (...jids: any[]) => Promise<any>;
+    onWhatsAppUsername: (...usernames: (string | {
+        username: string;
+        pin?: string;
+        usernameKey?: string;
+    })[]) => Promise<Array<{
+        jid: string;
+        exists: boolean;
+    }>>;
+    getUsernames: (...jids: (string | string[])[]) => Promise<Array<{
+        jid: string;
+        username: string;
+    }>>;
     fetchAccountReachoutTimelock: () => Promise<{
         isActive: boolean;
         timeEnforcementEnds: Date | undefined;

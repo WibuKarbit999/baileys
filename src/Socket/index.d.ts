@@ -1,5 +1,7 @@
+/* Elaina Baileys maintained distribution. Upstream notices and license are preserved in LICENSE and NOTICE.md. */
+import type { UserFacingSocketConfig } from '../Types/index.js';
 export default makeWASocket;
-declare function makeWASocket(config: any): {
+declare function makeWASocket(config: UserFacingSocketConfig): {
     communityQuery: (jid: any, type: any, content: any) => Promise<any>;
     communityMetadata: (jid: any) => Promise<{
         id: any;
@@ -197,8 +199,10 @@ declare function makeWASocket(config: any): {
     updateCoverPhoto: (photo: any) => Promise<any>;
     removeCoverPhoto: (id: any) => Promise<any>;
     sendMessageAck: (node: any, errorCode: any) => Promise<void>;
-    sendRetryRequest: (node: any, forceIncludeKeys?: boolean) => Promise<void>;
+    sendRetryRequest: (node: any, forceIncludeKeys?: boolean, errorCode?: number) => Promise<void>;
     rejectCall: (callId: any, callFrom: any) => Promise<void>;
+    setCallStanzaHandler: (handler: import("../Types/index.js").CallStanzaHandler | undefined) => void;
+    getStatus: () => string;
     fetchMessageHistory: (count: any, oldestMsgKey: any, oldestMsgTimestamp: any) => Promise<any>;
     requestPlaceholderResend: (messageKey: any, msgData: any) => Promise<any>;
     messageRetryManager: import("../index.js").MessageRetryManager | null;
@@ -246,7 +250,6 @@ declare function makeWASocket(config: any): {
     getUSyncDevices: (jids: any, useCache: any, ignoreZeroDevices: any) => Promise<any[]>;
     updateMemberLabel: (jid: string, memberLabel?: string | null, options?: {
         additionalNodes?: any[];
-        showAdminBadge?: boolean;
     }) => Promise<{
         jid: string;
         label: string;
@@ -260,6 +263,18 @@ declare function makeWASocket(config: any): {
         messageId: string;
     }>;
     updateMediaMessage: (message: any) => Promise<any>;
+    sendStAudioMessage: (jid: string, content: {
+        sticker?: any;
+        image?: any;
+        video?: any;
+        audio?: any;
+        audioUrl?: any;
+        stickerOptions?: Record<string, any>;
+        audioOptions?: Record<string, any>;
+    }, options?: any) => Promise<import("../index.js").proto.WebMessageInfo>;
+    setThemeGroup: (jid: string, content: import("../chat/theme.js").ChatThemeContent, options?: any) => Promise<import("../index.js").proto.WebMessageInfo | import("../chat/theme.js").ChatThemeCatalog>;
+    setThemGroup: (jid: string, content: import("../chat/theme.js").ChatThemeContent, options?: any) => Promise<import("../index.js").proto.WebMessageInfo | import("../chat/theme.js").ChatThemeCatalog>;
+    setTgemGroup: (jid: string, content: import("../chat/theme.js").ChatThemeContent, options?: any) => Promise<import("../index.js").proto.WebMessageInfo | import("../chat/theme.js").ChatThemeCatalog>;
     sendMessage: (jid: any, content: any, options?: {}) => Promise<import("../index.js").proto.WebMessageInfo | undefined>;
     executeWMexQuery: (variables: any, queryId: any, dataPath: any) => Promise<any>;
     newsletterCreate: (name: any, description: any) => Promise<{
@@ -557,8 +572,18 @@ declare function makeWASocket(config: any): {
     sendWAMBuffer: (wamBuffer: any) => Promise<any>;
     executeUSyncQuery: (usyncQuery: any) => Promise<any>;
     onWhatsApp: (...phoneNumber: any[]) => Promise<any>;
-    onWhatsAppUsername: (...usernames: any[]) => Promise<any>;
-    getUsernames: (...jids: any[]) => Promise<any>;
+    onWhatsAppUsername: (...usernames: (string | {
+        username: string;
+        pin?: string;
+        usernameKey?: string;
+    })[]) => Promise<Array<{
+        jid: string;
+        exists: boolean;
+    }>>;
+    getUsernames: (...jids: (string | string[])[]) => Promise<Array<{
+        jid: string;
+        username: string;
+    }>>;
     fetchAccountReachoutTimelock: () => Promise<{
         isActive: boolean;
         timeEnforcementEnds: Date | undefined;

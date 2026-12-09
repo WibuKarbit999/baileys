@@ -8,7 +8,7 @@
  * and scalable architecture for modern bot development.
  *
  * Runtime:
- * - Baileys: baileys
+ * - Baileys: @rexxhayanasi/elaina-baileys
  *
  * Created by Nixel
  * Contributors: ~ Ahmad tumbuh kembang
@@ -29,12 +29,11 @@
 
 const VERSION = '4.7';
 
-import { generateWAMessageFromContent, prepareWAMessageMedia } from '../Utils/messages.js';
-import { generateMessageIDV2 } from '../Utils/generics.js';
+import { generateWAMessageFromContent, prepareWAMessageMedia } from '../messages/build.js';
+import { generateMessageIDV2 } from '../internal/generics.js';
 import * as crypto from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { gunzipSync } from 'node:zlib';
-import { loadFfmpeg, loadSharp } from '../Utils/optional-media.js';
+import { loadFfmpeg, loadSharp } from '../media/optional.js';
 import { isParsableCertificateChain } from './bot-signature.js';
 import { PassThrough, Readable } from 'node:stream';
 
@@ -1351,24 +1350,11 @@ class AIRich extends BaseBuilder {
 		let loadedSections = [];
 
 		const unifiedData = richResponseMessage?.unifiedResponse?.data;
-		const unifiedGzipData = richResponseMessage?.unifiedResponse?.gzipData;
 
-		if (unifiedData || unifiedGzipData) {
-			let rawUnified;
-			if (unifiedData) {
-				rawUnified = Buffer.isBuffer(unifiedData) || unifiedData instanceof Uint8Array
-					? Buffer.from(unifiedData)
-					: Buffer.from(String(unifiedData), 'base64');
-			} else {
-				const gz = Buffer.isBuffer(unifiedGzipData) || unifiedGzipData instanceof Uint8Array
-					? Buffer.from(unifiedGzipData)
-					: Buffer.from(String(unifiedGzipData), 'base64');
-				try {
-					rawUnified = gunzipSync(gz);
-				} catch {
-					rawUnified = Buffer.alloc(0);
-				}
-			}
+		if (unifiedData) {
+			const rawUnified = Buffer.isBuffer(unifiedData) || unifiedData instanceof Uint8Array
+				? Buffer.from(unifiedData)
+				: Buffer.from(String(unifiedData), 'base64');
 
 			const incomingProofs = botMetadata?.verificationMetadata?.proofs ?? [];
 			const carriesRealChain = incomingProofs.some((proof) => isParsableCertificateChain(proof?.certificateChain));
@@ -1829,7 +1815,7 @@ class AIRich extends BaseBuilder {
 					width,
 					height,
 				},
-				imagine_type: 'IMAGINE',
+				imagine_type: 'IMAGE',
 				status: {
 					status,
 					update_text,
@@ -2174,7 +2160,9 @@ class AIRich extends BaseBuilder {
 
 		const type = layout ?? (suggest.length === 1 ? 'Single' : scroll ? 'HScroll' : 'ActionRow');
 
-		const section = AIRich.newLayout(type, type === 'Single' ? suggest[0] : suggest);
+		const section = AIRich.newLayout(type, type === 'Single' ? suggest[0] : suggest, {
+			__typename: AIRich.SECTION_TYPENAME,
+		});
 
 		const submessage = this.createAlert('GenAIFollowUpSuggestionPillPrimitive');
 
@@ -3199,16 +3187,12 @@ class AIRich extends BaseBuilder {
 	static UNIFIED_RESPONSE_TYPENAME = 'XMSGGenAIUnifiedResponse';
 
 	static normalizeSection(section) {
-		if (!section || typeof section !== 'object' || Array.isArray(section) || typeof section.then === 'function') {
-			return section;
-		}
-		return section.__typename ? section : { __typename: AIRich.SECTION_TYPENAME, ...section };
+		return section;
 	}
 
 	static newLayout(name, data, extra = {}) {
 		const field = AIRich.LAYOUT_FIELDS[name] ?? (Array.isArray(data) ? 'primitives' : 'primitive');
 		return {
-			__typename: AIRich.SECTION_TYPENAME,
 			...extra,
 			view_model: {
 				[field]: data,

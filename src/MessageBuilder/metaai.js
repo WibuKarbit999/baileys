@@ -1,7 +1,7 @@
-import { gunzipSync } from 'node:zlib'
+/* Elaina Baileys maintained distribution. Upstream notices and license are preserved in LICENSE and NOTICE.md. */
 import { AIRich } from './index.js'
 import { AddonActionType } from './extras.js'
-import { generateWAMessageFromContent } from '../Utils/messages.js'
+import { generateWAMessageFromContent } from '../messages/build.js'
 import { BOT_SIGNATURE_USE_CASE_WA_BOT_MSG, verifyBotSignature } from './bot-signature.js'
 
 export const MapQueryStatus = Object.freeze({ FETCHING: 'FETCHING', FETCHED: 'FETCHED', FAILED: 'FAILED' })
@@ -834,18 +834,7 @@ export const readSignedRichResponse = (msg) => {
     const botMetadata = message.messageContextInfo?.botMetadata
     const proofs = botMetadata?.verificationMetadata?.proofs ?? []
     const proof = proofs.find(item => Number(item?.useCase) === BOT_SIGNATURE_USE_CASE_WA_BOT_MSG)
-    let data = toBytes(richResponseMessage.unifiedResponse?.data)
-    if (!data && richResponseMessage.unifiedResponse?.gzipData) {
-        const gz = toBytes(richResponseMessage.unifiedResponse.gzipData)
-        if (gz) {
-            try {
-                data = gunzipSync(gz)
-            }
-            catch {
-                data = undefined
-            }
-        }
-    }
+    const data = toBytes(richResponseMessage.unifiedResponse?.data)
     return {
         richResponseMessage,
         botMetadata,

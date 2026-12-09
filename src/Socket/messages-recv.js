@@ -1,14 +1,15 @@
-import { TTLCache } from '../Utils/ttl-cache.js';
+/* Elaina Baileys maintained distribution. Upstream notices and license are preserved in LICENSE and NOTICE.md. */
+import { TTLCache } from '../internal/ttl-cache.js';
 import { Boom } from '@hapi/boom';
 import { randomBytes } from 'crypto';
 import { proto } from '../../WAProto/index.js';
 import { DEFAULT_CACHE_TTLS, DEFAULT_CONNECTION_CONFIG, KEY_BUNDLE_TYPE, MIN_PREKEY_COUNT, PLACEHOLDER_MAX_AGE_SECONDS, STATUS_EXPIRY_SECONDS } from '../Defaults/index.js';
 import { ReachoutTimelockEnforcementType, WAMessageStatus, WAMessageStubType } from '../Types/index.js';
-import { ACCOUNT_RESTRICTED_TEXT, aesDecryptCTR, aesEncryptGCM, cleanMessage, Curve, decodeMediaRetryNode, decodeMessageNode, decryptMessageNode, delay, derivePairingCodeKey, encodeBigEndian, encodeSignedDeviceIdentity, extractAddressingContext, extractE2ESessionFromRetryReceipt, getCallStatusFromNode, getHistoryMsg, getNextPreKeys, getStatusFromReceiptType, handleIdentityChange, hkdf, MISSING_KEYS_ERROR_TEXT, NACK_REASONS, NO_MESSAGE_FOUND_ERROR_TEXT, RETRYABLE_ACK_CODES, SERVER_ERROR_CODES, toNumber, unixTimestampSeconds, xmppPreKey, xmppSignedPreKey } from '../Utils/index.js';
-import { makeMutex } from '../Utils/make-mutex.js';
-import { makeOfflineNodeProcessor } from '../Utils/offline-node-processor.js';
-import { buildAckStanza } from '../Utils/stanza-ack.js';
-import { buildMergedTcTokenIndexWrite, isTcTokenExpired, readTcTokenIndex, resolveIssuanceJid, resolveTcTokenJid, storeTcTokensFromIqResult, TC_TOKEN_INDEX_KEY } from '../Utils/tc-token-utils.js';
+import { ACCOUNT_RESTRICTED_TEXT, aesDecryptCTR, aesEncryptGCM, cleanMessage, Curve, decodeMediaRetryNode, decodeMessageNode, decryptMessageNode, delay, derivePairingCodeKey, encodeBigEndian, encodeSignedDeviceIdentity, extractAddressingContext, extractE2ESessionFromRetryReceipt, getCallStatusFromNode, getHistoryMsg, getNextPreKeys, getStatusFromReceiptType, handleIdentityChange, hkdf, MISSING_KEYS_ERROR_TEXT, NACK_REASONS, NO_MESSAGE_FOUND_ERROR_TEXT, parseUsernameNotification, RETRYABLE_ACK_CODES, RetryReason, SERVER_ERROR_CODES, toNumber, unixTimestampSeconds, xmppPreKey, xmppSignedPreKey } from '../public-api.js';
+import { makeMutex } from '../internal/mutex.js';
+import { makeOfflineNodeProcessor } from './offline.js';
+import { buildAckStanza } from '../protocol/stanza-ack.js';
+import { buildMergedTcTokenIndexWrite, isTcTokenExpired, readTcTokenIndex, resolveIssuanceJid, resolveTcTokenJid, storeTcTokensFromIqResult, TC_TOKEN_INDEX_KEY } from '../protocol/tc-token.js';
 import { areJidsSameUser, binaryNodeToString, getAllBinaryNodeChildren, getBinaryNodeChild, getBinaryNodeChildBuffer, getBinaryNodeChildren, getBinaryNodeChildString, getBinaryNodeChildUInt, isJidGroup, isJidNewsletter, isJidStatusBroadcast, isLidUser, isPnUser, jidDecode, jidNormalizedUser, S_WHATSAPP_NET } from '../WABinary/index.js';
 import { extractGroupMetadata } from './groups.js';
 import { makeMessagesSocket } from './messages-send.js';
@@ -33,6 +34,28 @@ export const makeMessagesRecvSocket = (config) => {
 
     const identityAssertDebounce = new TTLCache({ stdTTL: 5 });
     let sendActiveReceipts = false;
+    let callStanzaHandler;
+    const callHandlerAcks = new WeakMap();
+    const setCallStanzaHandler = (handler) => {
+        callStanzaHandler = handler;
+    };
+    const runCallStanzaHandler = (node) => {
+        const handler = callStanzaHandler;
+        if (!handler) {
+            return undefined;
+        }
+        const handled = (decision) => !!decision && typeof decision === 'object' && decision.ack === 'handled';
+        const failed = (err) => {
+            logger.error({ err, node: binaryNodeToString(node) }, 'call stanza handler failed');
+            return false;
+        };
+        try {
+            return Promise.resolve(handler(node)).then(handled, failed);
+        }
+        catch (err) {
+            return Promise.resolve(failed(err));
+        }
+    };
     const fetchMessageHistory = async (count, oldestMsgKey, oldestMsgTimestamp) => {
         if (!authState.creds.me?.id) {
             throw new Boom('Not authenticated');
@@ -82,6 +105,16 @@ export const makeMessagesRecvSocket = (config) => {
         }, 8000);
         return sendPeerDataOperationMessage(pdoMessage);
     };
+    const handleUsernameNotification = (notification) => {
+        const id = notification.id ? jidNormalizedUser(notification.id) : null;
+        if (id) {
+            ev.emit('contacts.update', [{ id, username: notification.username }]);
+        }
+        ev.emit('username.update', { ...notification, id });
+        if (id && notification.self && notification.hasInfo) {
+            ev.emit('creds.update', { me: { ...authState.creds.me, username: notification.username } });
+        }
+    };
     const handleMexNotification = async (node) => {
         const updateNode = getBinaryNodeChild(node, 'update');
         if (updateNode) {
@@ -116,6 +149,19 @@ export const makeMessagesRecvSocket = (config) => {
                 case 'MessageCappingInfoNotification':
                     handleMessageCappingNotification(data);
                     break;
+                case 'UsernameSetNotification':
+                case 'UsernameDeleteNotification':
+                case 'UsernameUpdateNotification':
+                case 'AccountSyncUsernameNotification': {
+                    const notification = parseUsernameNotification(opName, data);
+                    if (notification) {
+                        handleUsernameNotification(notification);
+                    }
+                    else {
+                        logger.warn({ opName }, 'username notification missing payload');
+                    }
+                    break;
+                }
 
                 case 'NotificationNewsletterUpdate':
                 case 'NotificationLinkedProfilesUpdates':
@@ -406,7 +452,7 @@ export const makeMessagesRecvSocket = (config) => {
         };
         await query(stanza);
     };
-    const sendRetryRequest = async (node, forceIncludeKeys = false) => {
+    const sendRetryRequest = async (node, forceIncludeKeys = false, errorCode = RetryReason.UnknownError) => {
         const { fullMessage } = decodeMessageNode(node, authState.creds.me.id, authState.creds.me.lid || '');
         const { key: msgKey } = fullMessage;
         const msgId = msgKey.id;
@@ -439,19 +485,21 @@ export const makeMessagesRecvSocket = (config) => {
         const retryCount = (await msgRetryCache.get(key)) || 1;
         const { account, signedPreKey, signedIdentityKey: identityKey } = authState.creds;
         const fromJid = node.attrs.from;
+        const encNode = getBinaryNodeChild(node, 'enc');
+        const isDirectSessionFailure = encNode?.attrs.type === 'msg' || encNode?.attrs.type === 'pkmsg';
 
         let shouldRecreateSession = false;
         let recreateReason = '';
-        if (enableAutoSessionRecreation && messageRetryManager && retryCount > 1) {
+        if (enableAutoSessionRecreation && messageRetryManager && retryCount > 1 && isDirectSessionFailure) {
             try {
-
-                const sessionId = signalRepository.jidToSignalProtocolAddress(fromJid);
-                const hasSession = await signalRepository.validateSession(fromJid);
-                const result = messageRetryManager.shouldRecreateSession(fromJid, hasSession.exists);
+                const sessionJid = node.attrs.participant || fromJid;
+                const sessionId = signalRepository.jidToSignalProtocolAddress(sessionJid);
+                const hasSession = await signalRepository.validateSession(sessionJid);
+                const result = messageRetryManager.shouldRecreateSession(sessionJid, hasSession.exists, errorCode);
                 shouldRecreateSession = result.recreate;
                 recreateReason = result.reason;
                 if (shouldRecreateSession) {
-                    logger.debug({ fromJid, retryCount, reason: recreateReason }, 'recreating session for retry');
+                    logger.debug({ fromJid: sessionJid, retryCount, errorCode, reason: recreateReason }, 'recreating session for retry');
 
                     await authState.keys.set({ session: { [sessionId]: null } });
                     forceIncludeKeys = true;
@@ -499,7 +547,7 @@ export const makeMessagesRecvSocket = (config) => {
                             t: node.attrs.t,
                             v: '1',
 
-                            error: '0'
+                            error: errorCode.toString()
                         }
                     },
                     {
@@ -1121,10 +1169,11 @@ export const makeMessagesRecvSocket = (config) => {
         }
         let shouldRecreateSession = false;
         let recreateReason = '';
-        if (enableAutoSessionRecreation && messageRetryManager && retryCount > 1 && !injectedFromBundle) {
+        if (enableAutoSessionRecreation && messageRetryManager && retryCount > 1 && !injectedFromBundle && !isJidGroup(remoteJid)) {
             try {
                 const hasSession = await signalRepository.validateSession(participant);
-                const result = messageRetryManager.shouldRecreateSession(participant, hasSession.exists);
+                const retryErrorCode = messageRetryManager.parseRetryErrorCode(retryNode.attrs.error);
+                const result = messageRetryManager.shouldRecreateSession(participant, hasSession.exists, retryErrorCode);
                 shouldRecreateSession = result.recreate;
                 recreateReason = result.reason;
                 if (shouldRecreateSession) {
@@ -1297,7 +1346,7 @@ export const makeMessagesRecvSocket = (config) => {
                 }
             }
             await messageMutex.mutex(async () => {
-                await decrypt();
+                const decryptionErrorCode = await decrypt();
                 if (msg.key?.remoteJid && msg.key?.id && msg.message && messageRetryManager) {
                     messageRetryManager.addRecentMessage(msg.key.remoteJid, msg.key.id, msg.message);
                 }
@@ -1311,51 +1360,58 @@ export const makeMessagesRecvSocket = (config) => {
 
                         const unavailableNode = getBinaryNodeChild(node, 'unavailable');
                         const unavailableType = unavailableNode?.attrs?.type;
-                        if (unavailableType === 'bot_unavailable_fanout' ||
+                        if (unavailableType === 'view_once') {
+                            logger.debug({ msgId: msg.key.id, unavailableType }, 'acking view-once placeholder without requesting a resend');
+                            acked = true;
+                            await sendMessageAck(node);
+                        }
+                        else if (unavailableType === 'bot_unavailable_fanout' ||
                             unavailableType === 'hosted_unavailable_fanout' ||
                             unavailableType === 'view_once_unavailable_fanout') {
                             logger.debug({ msgId: msg.key.id, unavailableType }, 'skipping placeholder resend for excluded unavailable type');
                             acked = true;
                             return sendMessageAck(node);
                         }
-                        const messageAge = unixTimestampSeconds() - toNumber(msg.messageTimestamp);
-                        if (messageAge > PLACEHOLDER_MAX_AGE_SECONDS) {
-                            logger.debug({ msgId: msg.key.id, messageAge }, 'skipping placeholder resend for old message');
-                            acked = true;
-                            return sendMessageAck(node);
-                        }
-
-                        const cleanKey = {
-                            remoteJid: msg.key.remoteJid,
-                            fromMe: msg.key.fromMe,
-                            id: msg.key.id,
-                            participant: msg.key.participant
-                        };
-
-                        const msgData = {
-                            key: msg.key,
-                            messageTimestamp: msg.messageTimestamp,
-                            pushName: msg.pushName,
-                            participant: msg.participant,
-                            verifiedBizName: msg.verifiedBizName
-                        };
-                        requestPlaceholderResend(cleanKey, msgData)
-                            .then(requestId => {
-                            if (requestId && requestId !== 'RESOLVED') {
-                                logger.debug({ msgId: msg.key.id, requestId }, 'requested placeholder resend for unavailable message');
-                                ev.emit('messages.update', [
-                                    {
-                                        key: msg.key,
-                                        update: { messageStubParameters: [NO_MESSAGE_FOUND_ERROR_TEXT, requestId] }
-                                    }
-                                ]);
+                        else {
+                            const messageAge = unixTimestampSeconds() - toNumber(msg.messageTimestamp);
+                            if (messageAge > PLACEHOLDER_MAX_AGE_SECONDS) {
+                                logger.debug({ msgId: msg.key.id, messageAge }, 'skipping placeholder resend for old message');
+                                acked = true;
+                                return sendMessageAck(node);
                             }
-                        })
-                            .catch(err => {
-                            logger.warn({ err, msgId: msg.key.id }, 'failed to request placeholder resend for unavailable message');
-                        });
-                        acked = true;
-                        await sendMessageAck(node);
+
+                            const cleanKey = {
+                                remoteJid: msg.key.remoteJid,
+                                fromMe: msg.key.fromMe,
+                                id: msg.key.id,
+                                participant: msg.key.participant
+                            };
+
+                            const msgData = {
+                                key: msg.key,
+                                messageTimestamp: msg.messageTimestamp,
+                                pushName: msg.pushName,
+                                participant: msg.participant,
+                                verifiedBizName: msg.verifiedBizName
+                            };
+                            requestPlaceholderResend(cleanKey, msgData)
+                                .then(requestId => {
+                                if (requestId && requestId !== 'RESOLVED') {
+                                    logger.debug({ msgId: msg.key.id, requestId }, 'requested placeholder resend for unavailable message');
+                                    ev.emit('messages.update', [
+                                        {
+                                            key: msg.key,
+                                            update: { messageStubParameters: [NO_MESSAGE_FOUND_ERROR_TEXT, requestId] }
+                                        }
+                                    ]);
+                                }
+                            })
+                                .catch(err => {
+                                logger.warn({ err, msgId: msg.key.id }, 'failed to request placeholder resend for unavailable message');
+                            });
+                            acked = true;
+                            await sendMessageAck(node);
+                        }
 
                     }
                     else {
@@ -1385,7 +1441,7 @@ export const makeMessagesRecvSocket = (config) => {
                                         return;
                                     }
                                     const encNode = getBinaryNodeChild(node, 'enc');
-                                    await sendRetryRequest(node, !encNode);
+                                    await sendRetryRequest(node, !encNode, decryptionErrorCode);
                                     if (retryRequestDelayMs) {
                                         await delay(retryRequestDelayMs);
                                     }
@@ -1453,6 +1509,8 @@ export const makeMessagesRecvSocket = (config) => {
         }
     };
     const handleCall = async (node) => {
+        const handlerAck = callHandlerAcks.has(node) ? callHandlerAcks.get(node) : runCallStanzaHandler(node);
+        callHandlerAcks.delete(node);
         try {
             const { attrs } = node;
             const [infoChild] = getAllBinaryNodeChildren(node);
@@ -1501,7 +1559,9 @@ export const makeMessagesRecvSocket = (config) => {
             logger.error({ error, node: binaryNodeToString(node) }, 'error in handling call');
         }
         finally {
-            await sendMessageAck(node).catch(ackErr => logger.error({ ackErr }, 'failed to ack call'));
+            if (!handlerAck || !(await handlerAck)) {
+                await sendMessageAck(node).catch(ackErr => logger.error({ ackErr }, 'failed to ack call'));
+            }
         }
     };
     const ackRetryCounts = new TTLCache({ stdTTL: DEFAULT_CACHE_TTLS.MSG_RETRY });
@@ -1633,6 +1693,9 @@ export const makeMessagesRecvSocket = (config) => {
         if (ignoreJid && ignoreJid !== S_WHATSAPP_NET && shouldIgnoreJid(ignoreJid)) {
             await sendMessageAck(node, type === 'message' ? NACK_REASONS.UnhandledError : undefined);
             return;
+        }
+        if (type === 'call') {
+            callHandlerAcks.set(node, runCallStanzaHandler(node));
         }
         const isOffline = !!node.attrs.offline;
         if (isOffline) {
@@ -1795,6 +1858,7 @@ export const makeMessagesRecvSocket = (config) => {
         sendMessageAck,
         sendRetryRequest,
         rejectCall,
+        setCallStanzaHandler,
         fetchMessageHistory,
         requestPlaceholderResend,
         messageRetryManager

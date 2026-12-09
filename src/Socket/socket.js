@@ -1,3 +1,4 @@
+/* Elaina Baileys maintained distribution. Upstream notices and license are preserved in LICENSE and NOTICE.md. */
 import { Boom } from '@hapi/boom';
 import { randomBytes } from 'crypto';
 import { URL } from 'url';
@@ -6,15 +7,18 @@ import { proto } from '../../WAProto/index.js';
 import { DEF_CALLBACK_PREFIX, DEF_TAG_PREFIX, INITIAL_PREKEY_COUNT, MIN_PREKEY_COUNT, NOISE_WA_HEADER, PROCESSABLE_HISTORY_TYPES, TimeMs, UPLOAD_TIMEOUT, PAIRING_RESPONSE_GRACE_MS } from '../Defaults/index.js';
 import { NewChatMessageCappingStatusType, QueryIds, ReachoutTimelockEnforcementType } from '../Types/index.js';
 import { DisconnectReason, XWAPaths } from '../Types/index.js';
-import { addTransactionCapability, aesEncryptCTR, bindWaitForConnectionUpdate, buildPairingQRData, bytesToCrockford, configureSuccessfulPairing, Curve, derivePairingCodeKey, generateLoginNode, generateMdTagPrefix, generateRegistrationNode, getCodeFromWSError, getCompanionPlatformId, getErrorCodeFromStreamError, getNextPreKeysNode, makeEventBuffer, makeNoiseHandler, promiseTimeout, signedKeyPair, xmppSignedPreKey } from '../Utils/index.js';
+import { addTransactionCapability, aesEncryptCTR, bindWaitForConnectionUpdate, buildPairingQRData, bytesToCrockford, configureSuccessfulPairing, Curve, derivePairingCodeKey, generateLoginNode, generateMdTagPrefix, generateRegistrationNode, getCodeFromWSError, getCompanionPlatformId, getErrorCodeFromStreamError, getNextPreKeysNode, makeEventBuffer, makeNoiseHandler, promiseTimeout, sanitizeBrowser, signedKeyPair, USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH, xmppSignedPreKey } from '../public-api.js';
 import { assertNodeErrorFree, binaryNodeToString, encodeBinaryNode, getAllBinaryNodeChildren, getBinaryNodeChild, getBinaryNodeChildren, isLidUser, jidDecode, jidEncode, jidNormalizedUser, S_WHATSAPP_NET } from '../WABinary/index.js';
 import { BinaryInfo } from '../WAM/BinaryInfo.js';
 import { USyncQuery, USyncUser } from '../WAUSync/index.js';
 import { WebSocketClient } from './Client/index.js';
 import { executeWMexQuery } from './mex.js';
+import { isAndroidBrowser } from '../internal/android-browser.js';
 
 export const makeSocket = (config) => {
-    const { waWebSocketUrl, connectTimeoutMs, logger, keepAliveIntervalMs, browser, auth: authState, printQRInTerminal, defaultQueryTimeoutMs, transactionOpts, qrTimeout, pairingCodeTimeoutMs, makeSignalRepository } = config;
+    const { waWebSocketUrl, connectTimeoutMs, logger, keepAliveIntervalMs, browser: configuredBrowser, auth: authState, printQRInTerminal, defaultQueryTimeoutMs, transactionOpts, qrTimeout, pairingCodeTimeoutMs, makeSignalRepository } = config;
+    const browser = sanitizeBrowser(configuredBrowser);
+    config.browser = browser;
     const publicWAMBuffer = new BinaryInfo();
     let serverTimeOffsetMs = 0;
     const uqTagId = generateMdTagPrefix();
@@ -22,7 +26,7 @@ export const makeSocket = (config) => {
     if (printQRInTerminal) {
         logger.warn({}, '⚠️ The printQRInTerminal option has been deprecated. You will no longer receive QR codes in the terminal automatically. Please listen to the connection.update event yourself and handle the QR your way. You can remove this message by removing this opttion. This message will be removed in a future version.');
     }
-    if (browser[1].toLocaleLowerCase().includes('android')) {
+    if (isAndroidBrowser(browser)) {
         logger.warn('⚠️ Using the Android browser is experimental and may lead to unexpected behavior. Use at your own risk.');
     }
     const syncDisabled = PROCESSABLE_HISTORY_TYPES.map(syncType => config.shouldSyncHistoryMessage({ syncType })).filter(x => x === false)
@@ -34,7 +38,7 @@ export const makeSocket = (config) => {
     if (config.mobile || url.protocol === 'tcp:') {
         throw new Boom('Mobile API is not supported anymore', { statusCode: DisconnectReason.loggedOut });
     }
-    if (url.protocol === 'wss' && authState?.creds?.routingInfo) {
+    if (url.protocol === 'wss:' && authState?.creds?.routingInfo) {
         url.searchParams.append('ED', authState.creds.routingInfo.toString('base64url'));
     }
 
@@ -231,16 +235,18 @@ export const makeSocket = (config) => {
         }
         const results = await executeUSyncQuery(usyncQuery);
         if (results) {
-            return results.list.filter(a => !!a.contact).map(({ contact, id }) => ({ jid: id, exists: contact }));
+            return results.list
+                .filter(a => a.id && a.contact?.type === 'in')
+                .map(({ id }) => ({ jid: id, exists: true }));
         }
     };
     const onWhatsAppUsername = async (...usernames) => {
-        let usyncQuery = new USyncQuery().withContactProtocol();
+        let usyncQuery = new USyncQuery().withContactProtocol('lid');
         let added = 0;
         for (const entry of usernames) {
             const raw = typeof entry === 'string' ? entry : entry?.username;
             const username = typeof raw === 'string' ? raw.replace(/^@/, '').trim() : '';
-            if (!username) {
+            if (!username || username.length < USERNAME_MIN_LENGTH || username.length > USERNAME_MAX_LENGTH) {
                 continue;
             }
             const user = new USyncUser().withUsername(username);
@@ -256,7 +262,9 @@ export const makeSocket = (config) => {
         }
         const results = await executeUSyncQuery(usyncQuery);
         if (results) {
-            return results.list.filter(a => !!a.contact).map(({ contact, id }) => ({ jid: id, exists: contact }));
+            return results.list
+                .filter(a => a.id && a.contact && a.contact.type !== 'out')
+                .map(({ id }) => ({ jid: id, exists: true }));
         }
         return [];
     };
@@ -314,6 +322,33 @@ export const makeSocket = (config) => {
     let qrTimer;
     let closed = false;
     const socketEndHandlers = [];
+    let connectionReady = false;
+    const connectionReadyWaiters = new Set();
+    const markConnectionReady = () => {
+        connectionReady = true;
+        for (const waiter of connectionReadyWaiters) {
+            waiter.resolve();
+        }
+        connectionReadyWaiters.clear();
+    };
+    const failConnectionReady = error => {
+        const reason = error || new Boom('Connection Closed', { statusCode: DisconnectReason.connectionClosed });
+        for (const waiter of connectionReadyWaiters) {
+            waiter.reject(reason);
+        }
+        connectionReadyWaiters.clear();
+    };
+    const waitForConnectionReady = () => {
+        if (connectionReady) {
+            return Promise.resolve();
+        }
+        if (closed) {
+            return Promise.reject(new Boom('Connection Closed', { statusCode: DisconnectReason.connectionClosed }));
+        }
+        return new Promise((resolve, reject) => {
+            connectionReadyWaiters.add({ resolve, reject });
+        });
+    };
 
     const onUnexpectedError = (err, msg) => {
         logger.error({ err }, `unexpected error in '${msg}'`);
@@ -356,7 +391,10 @@ export const makeSocket = (config) => {
         logger.trace({ handshake }, 'handshake recv from WA');
         const keyEnc = noise.processHandshake(handshake, creds.noiseKey);
         let node;
-        if (!creds.me) {
+        // requestPairingCode persists me + pairingCode before the server accepts it.
+        // Reconnecting after a failed attempt must register again, not log in.
+        const pendingPairingCode = !creds.registered && Boolean(creds.me && creds.pairingCode);
+        if (!creds.me || pendingPairingCode) {
             node = generateRegistrationNode(creds, config);
             logger.info({ node }, 'not logged in, attempting registration...');
         }
@@ -373,6 +411,7 @@ export const makeSocket = (config) => {
         }).finish());
         await noise.finishInit();
         startKeepAliveRequest();
+        markConnectionReady();
     };
     const getAvailablePreKeysOnServer = async () => {
         const result = await query({
@@ -514,6 +553,7 @@ export const makeSocket = (config) => {
             return;
         }
         closed = true;
+        failConnectionReady(error);
         logger.info({ trace: error?.stack }, error ? 'connection errored' : 'connection closed');
         clearInterval(keepAliveReq);
         clearTimeout(qrTimer);
@@ -645,6 +685,10 @@ export const makeSocket = (config) => {
     };
     socketEndHandlers.push(clearPendingPairing);
     const requestPairingCode = async (phoneNumber, customPairingCode) => {
+        // The WebSocket can be open before the Noise handshake finishes. Sending
+        // companion_hello in that window goes out before transport encryption is
+        // ready, so WhatsApp drops it and the code never reaches the phone.
+        await waitForConnectionReady();
         if (pendingPairing) {
             const secondsLeft = Math.max(0, Math.ceil((pendingPairing.expiresAt - Date.now()) / 1000));
             throw new Boom('a pairing code is already pending; finish it, wait for it to expire, or call cancelPairingCode()', {
@@ -793,6 +837,7 @@ export const makeSocket = (config) => {
     ws.on('CB:xmlstreamend', () => void end(new Boom('Connection Terminated by Server', { statusCode: DisconnectReason.connectionClosed })));
 
     ws.on('CB:iq,type:set,pair-device', async (stanza) => {
+        markConnectionReady();
         const iq = {
             tag: 'iq',
             attrs: {
@@ -831,7 +876,24 @@ export const makeSocket = (config) => {
         try {
             updateServerTimeOffset(stanza);
             clearPendingPairing();
-            const { reply, creds: updatedCreds } = configureSuccessfulPairing(stanza, creds);
+            const { reply, creds: updatedCreds, canonical } = configureSuccessfulPairing(stanza, creds);
+            if (canonical?.present) {
+                if (canonical.decrypted) {
+                    logger.info({
+                        version: canonical.version,
+                        algorithm: canonical.algorithm,
+                        fbid: canonical.payload.fbid,
+                        hasAccessToken: Boolean(canonical.payload.accessToken)
+                    }, 'decrypted canonical registration nonce');
+                }
+                else {
+                    logger.warn({
+                        version: canonical.version,
+                        algorithm: canonical.algorithm,
+                        error: canonical.error
+                    }, 'failed to decrypt canonical registration nonce');
+                }
+            }
             logger.info({ me: updatedCreds.me, platform: updatedCreds.platform }, 'pairing configured successfully, expect to restart the connection...');
             ev.emit('creds.update', updatedCreds);
             ev.emit('connection.update', { isNewLogin: true, qr: undefined });
@@ -845,6 +907,7 @@ export const makeSocket = (config) => {
     });
 
     ws.on('CB:success', async (node) => {
+        markConnectionReady();
         try {
             updateServerTimeOffset(node);
             await uploadPreKeysToServerIfRequired();
@@ -943,7 +1006,7 @@ export const makeSocket = (config) => {
     ev.on('creds.update', update => {
         const name = update.me?.name;
 
-        if (creds.me?.name !== name) {
+        if (typeof name === 'string' && creds.me?.name !== name) {
             logger.debug({ name }, 'updated pushName');
             sendNode({
                 tag: 'presence',
@@ -1044,6 +1107,7 @@ export const makeSocket = (config) => {
         type: 'md',
         ws,
         ev,
+        getStatus: () => (ws.isOpen ? 'open' : 'close'),
         authState: { creds, keys },
         signalRepository,
         get user() {

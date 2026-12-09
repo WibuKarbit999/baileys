@@ -348,26 +348,3 @@ the owner, it is simply pushed by Actions. Run it by hand from the Actions tab w
 Most of the surface above has never been executed against a server. When something
 answers with a GraphQL error or an unexpected stanza, the error text usually names the
 field that is wrong, and the fix is normally a variable name rather than a redesign.
-
----
-
-## WhatsApp Web `1055751095` proto & wire updates
-
-Synced from live WhatsApp Web revision `1055751095` (up from `1050764678`):
-
-- **Instant media (`instantImageMessage` #135, `instantVideoMessage` #140):** Reconstructed from `WAWebGenerateVideoMessageProto`, `WAWebInstantsParseInstantVideoMessageProto`, and `WAWebBackendJobs.flow`. Both upload/encrypt with standard `Image`/`Video` HKDF keys and relay with stanza `mediatype="instant_image"` / `mediatype="instant_video"`. Web rejects `viewOnce: true` on both and `gifPlayback: true` on `instantVideoMessage`. **Verification: Offline.**
-- **Payment details (`paymentDetailsMessage` #141) & VPC request (`vpcRequestMessage` #139):** Added full protobuf definitions (`PaymentDetailsMessage` + `ServiceType`/`Status`, `VpcRequestMessage` + `ScopeHint`) and helpers (`buildPaymentDetails`/`readPaymentDetails`, `makeVpcRequestMessage`). WhatsApp Web currently maps both keys to `UnknownMessageKey` in its renderer, so treat them as wire-ready/readable until client rendering rolls out. **Verification: Offline.**
-- **Request location (`requestLocationMessage` #136, `requestLocationUpdateMessage` #138):** Restored missing `Message.RequestLocationMessage` and `Message.RequestLocationUpdateMessage` (with `UpdateType`) definitions in `WAProto` and added `makeRequestLocationMessage` / `makeRequestLocationUpdateMessage`. **Verification: Offline.**
-- **Gzipped AI Rich responses (`AIRichResponseUnifiedResponse.gzipData` #2):** `AIRich.from`, `readRichMessage`, and `readSignedRichResponse` now transparently gunzip `unifiedResponse.gzipData` when `unifiedResponse.data` is absent. **Verification: Offline.**
-- **Additional `1055751095` proto additions:** `PollCreationMessage.Option.optionDatetime` (#3), `MusicMessage.lyrics` (#6, with `Line`/`WordOffset`), `InteractiveAnnotation.pixKey` (#9, `StatusPixKey` in `action` oneof), `MemberLabel.showAdminBadge` (#3), `StatusAttribution.statusTemplate` (#9, `StatusTemplate` in `attributionData` oneof), `ContextInfo.StatusAudienceMetadata.orgId` (#4, plus `AudienceType.CUSTOM_LIST`/`ORG`), `LinkPreviewMetadata.videoId` (#10), `DocumentMessage.qrUrl` (#23), `HistorySyncType.RECENT_CONVERSATIONS_ON_DEMAND` (#9), plus 26 updated enums and 27 newly generated message types.
-- **MEX query note:** All 44/45 `QueryIds` in `src/Types/Mex.js` match live persisted queries in `1055751095`; `QueryIds.ABOUT_STATUS` (`24535500086059408`, `xwa2_users_updates_since`) is no longer shipped in `1055751095` — prefer `fetchTextStatus` (`xwa2_text_status_list`, `24072923595647473`) for live text status reads.
-
----
-
-## WhatsApp Web `1056020247` proto & View-Once reliability updates
-
-Synced from live WhatsApp Web revision `1056020247` (up from `1055751095`):
-
-- **Proto addition:** `Conversation.unreadReplyToMyMessageCount` (field `70`, `uint32`). Verified via exhaustive wire round-trip against live bundle `1056020247`. **Verification: Offline.**
-
-

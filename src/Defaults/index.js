@@ -1,15 +1,16 @@
+/* Elaina Baileys maintained distribution. Upstream notices and license are preserved in LICENSE and NOTICE.md. */
 import { proto } from '../../WAProto/index.js';
 import { makeLibSignalRepository } from '../Signal/libsignal.js';
-import { Browsers } from '../Utils/browser-utils.js';
-import logger from '../Utils/logger.js';
-const version = [2, 3000, 1056020247];
+import { Browsers } from '../Socket/browser.js';
+import logger from '../internal/logger.js';
+const version = [2, 3000, 1058071693];
 export const UNAUTHORIZED_CODES = [401, 403, 419];
 export const BIZ_BOT_SUPPORT_PAYLOAD = '{"version":1,"is_ai_message":true,"should_upload_client_logs":false,"should_show_system_message":false,"ticket_id":"7004947587700716","citation_items":[],"ticket_locale":"us"}';
 export const DEFAULT_ORIGIN = 'https://web.whatsapp.com';
 export const CALL_VIDEO_PREFIX = 'https://call.whatsapp.com/video/';
 export const CALL_AUDIO_PREFIX = 'https://call.whatsapp.com/voice/';
-export const DONATE_URL = 'https://github.com/WibuKarbit999/baileys';
-export const LIBRARY_NAME = 'WibuKarbit999/baileys';
+export const DONATE_URL = 'https://www.npmjs.com/package/@rexxhayanasi/elaina-baileys';
+export const LIBRARY_NAME = 'rexxhayanasi/elaina-baileys';
 export const DEF_CALLBACK_PREFIX = 'CB:';
 export const DEF_TAG_PREFIX = 'TAG:';
 export const PHONE_CONNECTION_CB = 'CB:Pong';
@@ -40,8 +41,7 @@ export const PROCESSABLE_HISTORY_TYPES = [
     proto.HistorySync.HistorySyncType.FULL,
     proto.HistorySync.HistorySyncType.ON_DEMAND,
     proto.HistorySync.HistorySyncType.NON_BLOCKING_DATA,
-    proto.HistorySync.HistorySyncType.INITIAL_STATUS_V3,
-    proto.HistorySync.HistorySyncType.RECENT_CONVERSATIONS_ON_DEMAND
+    proto.HistorySync.HistorySyncType.INITIAL_STATUS_V3
 ];
 export const DEFAULT_CACHE_TTLS = {
     SIGNAL_STORE: 5 * 60,
@@ -62,7 +62,7 @@ export const DEFAULT_CONNECTION_CONFIG = {
     waWebSocketUrl: 'wss://web.whatsapp.com/ws/chat',
     connectTimeoutMs: 20000,
     keepAliveIntervalMs: 15000,
-    logger: logger.child({ class: 'baileys' }),
+    logger: logger.child({ class: 'elaina' }),
     emitOwnEvents: true,
     AnchorGuard: false,
     AnchorGuardConfig: {},
@@ -111,11 +111,12 @@ export const MEDIA_PATH_MAP = {
     'thumbnail-image': '/mms/image',
     'thumbnail-video': '/mms/video',
     'thumbnail-document': '/mms/document',
+    'chat-wallpaper': '/mms/chat-wallpaper-image',
+    'chat-wallpaper-image': '/mms/chat-wallpaper-image',
     'product-catalog-image': '/product/image',
     'md-app-state': '',
     'md-msg-hist': '/mms/md-app-state',
-    'biz-cover-photo': '/pps/biz-cover-photo',
-    'chat-wallpaper-image': '/mms/chat-wallpaper-image'
+    'biz-cover-photo': '/pps/biz-cover-photo'
 };
 
 export const NEWSLETTER_MEDIA_PATH_MAP = {
@@ -147,10 +148,6 @@ export const MEDIA_HKDF_KEY_MAPPING = {
     'product-catalog-image': 'Product Catalog Image',
     'payment-bg-image': 'Payment Background',
     ptv: 'Video',
-    instantImage: 'Image',
-    instantVideo: 'Video',
-    'instant_image': 'Image',
-    'instant_video': 'Video',
     'biz-cover-photo': 'Image',
     'chat-wallpaper-image': 'Chat Wallpaper',
     location: 'Location',
