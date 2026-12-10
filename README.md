@@ -289,14 +289,11 @@ npm run proto:update     # Sinkronisasi & verifikasi WAProto end-to-end
 
 ## 📄 Kredit & Lisensi
 
-- Dirilis di bawah lisensi **[MIT](LICENSE)**.
-- Dibangun di atas ekosistem **Baileys** (`@whiskeysockets/baileys`) dan sinkronisasi fitur dari **Elaina Baileys** dengan seluruh pemberitahuan hak cipta & atribusi upstream dipertahankan di [LICENSE](LICENSE) dan [NOTICE.md](NOTICE.md).
-- Dokumentasi fitur eksperimental WA Web tersedia di [EXPERIMENTAL.md](EXPERIMENTAL.md).
+Dirilis di bawah lisensi "MIT" (LICENSE).
 
-<div align="center">
+- Merupakan pengembangan lanjutan dari Elaina Baileys, yang dibangun di atas ekosistem Baileys ("@whiskeysockets/baileys"). Hak cipta, pemberitahuan lisensi, dan atribusi dari proyek upstream tetap dipertahankan sesuai ketentuan pada "LICENSE" (LICENSE) dan "NOTICE.md" (NOTICE.md).
+- Dokumentasi fitur eksperimental WhatsApp Web tersedia di "EXPERIMENTAL.md" (EXPERIMENTAL.md).
 
-<img src="https://user-images.githubusercontent.com/74038190/212257468-1e9a91f1-b636-4676-a213-39d67b2d5d67.gif" width="100%" alt="Rainbow Divider" />
-
-<sub>Made with ❤️ by <a href="https://github.com/WibuKarbit999"><strong>WibuKarbit999</strong></a></sub>
+<div align="center"><img src="https://user-images.githubusercontent.com/74038190/212257468-1e9a91f1-b636-4676-a213-39d67b2d5d67.gif" width="100%" alt="Rainbow Divider" /><sub>Developed and maintained with ❤️ by <a href="https://github.com/WibuKarbit999"><strong>WibuKarbit999</strong></a></sub>
 
 </div>
