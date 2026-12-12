@@ -16,21 +16,19 @@ export const BufferJSON = {
     },
 
     reviver: (_, value) => {
-        if (typeof value === 'object' && value !== null && value.type === 'Buffer' && typeof value.data === 'string') {
-            return Buffer.from(value.data, 'base64');
-        }
-        if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-            const keys = Object.keys(value);
-            if (keys.length > 0 && keys.every(k => !isNaN(parseInt(k, 10)))) {
-                const values = Object.values(value);
-                if (values.every(v => typeof v === 'number')) {
-                    return Buffer.from(values);
-                }
-            }
-        }
-        return value;
+    if (typeof value === 'object' && value !== null && value.type === 'Buffer') {
+        if (typeof value.data === 'string') return Buffer.from(value.data, 'base64');
+        if (Array.isArray(value.data)) return Buffer.from(value.data);
     }
-};
+    if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+        const keys = Object.keys(value);
+        if (keys.length > 0 && keys.every(k => !isNaN(parseInt(k, 10)))) {
+            const values = Object.values(value);
+            if (values.every(v => typeof v === 'number')) return Buffer.from(values);
+        }
+    }
+    return value;
+    }
 export const getKeyAuthor = (key, meId = 'me') => (key?.fromMe ? meId : key?.participantAlt || key?.remoteJidAlt || key?.participant || key?.remoteJid) || '';
 export const isStringNullOrEmpty = (value) =>
 
